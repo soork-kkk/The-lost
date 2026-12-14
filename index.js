@@ -15,6 +15,28 @@ const db = dbs.get();
 const BRAND = 'The Lost';
 const TZ = 'Asia/Riyadh';
 
+db.channels ??= {};
+db.channels.panels ??= {};
+db.roles ??= {};
+db.farm ??= {};
+db.voice ??= {};
+db.voiceSessions ??= {};
+db.leaves ??= {};
+db.rules ??= {};
+db.tickets ??= {};
+db.weeklyReports ??= [];
+db.registrations ??= {};
+db.promotions ??= {};
+db.nicknameRequests ??= {};
+db.settings ??= {};
+
+Object.assign(db.settings, {
+  reminderHour: 13,
+  farmTarget: 750,
+  timezone: TZ,
+  ...db.settings
+});
+
 const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
@@ -31,6 +53,15 @@ const COLORS = {
   green: 0x238636,
   red: 0xb42318
 };
+
+const PANEL_TYPES = [
+  ['tickets', 'التكتات'],
+  ['requests', 'التسجيل والترقيات'],
+  ['nickname', 'تغيير الاسم'],
+  ['leave', 'الإجازات'],
+  ['rules', 'القوانين'],
+  ['suggestions', 'الاقتراحات']
+];
 
 const embed = (title, desc, color = COLORS.purple) =>
   new EmbedBuilder()
@@ -91,7 +122,7 @@ const fmt = ms => `${(ms / 3600000).toFixed(1)} ساعة`;
 
 const parseDuration = s => {
   const m = String(s).trim().match(
-    /^(\d{1,3})\s*(د|يوم|ايام|أيام|ساعات|ساعة|س|h|d)$/i
+    /^(\d{1,3})\s*(دقيقة|دقائق|د|يوم|ايام|أيام|ساعات|ساعة|س|h|d|m)$/i
   );
 
   if (!m) return null;
@@ -99,7 +130,7 @@ const parseDuration = s => {
   const n = Number(m[1]);
   const u = m[2].toLowerCase();
 
-  if (u === 'د') return n * 60000;
+  if (['د', 'دقيقة', 'دقائق', 'm'].includes(u)) return n * 60000;
   if (['س', 'ساعة', 'ساعات', 'h'].includes(u)) return n * 3600000;
 
   return n * 86400000;
@@ -126,7 +157,10 @@ function modal(id, title, fields) {
   return m;
 }
 
-// اللوحات الجديدة
+// =============================
+// اللوحات
+// =============================
+
 function panelPayload(type) {
   const panels = {
     tickets: {
@@ -139,7 +173,6 @@ function panelPayload(type) {
         ['ticket:compensation', 'طلب تعويض', '💰']
       ]
     },
-
     requests: {
       title: '📋 التسجيل والترقيات',
       desc: 'اختر الخدمة المطلوبة لإرسال طلبك إلى الإدارة.',
@@ -148,7 +181,6 @@ function panelPayload(type) {
         ['promotion-open', 'طلب ترقية', '⭐']
       ]
     },
-
     nickname: {
       title: '✏️ تغيير الاسم',
       desc: 'اضغط لتقديم الاسم الجديد المطلوب في السيرفر.',
@@ -156,7 +188,6 @@ function panelPayload(type) {
         ['nickname-open', 'طلب تغيير الاسم', '✏️']
       ]
     },
-
     leave: {
       title: '🌴 نظام الإجازات',
       desc: 'قدّم طلب إجازة أو أنهِ إجازتك الحالية.',
@@ -165,16 +196,14 @@ function panelPayload(type) {
         ['leave-end', 'إنهاء إجازتي', '↩️']
       ]
     },
-
     rules: {
       title: '📜 قوانين The Lost',
       desc: 'اختر قسمًا لعرض قوانينه.',
       buttons: []
     },
-
     suggestions: {
       title: '💡 اقتراحات The Lost',
-      desc: 'اضغط الزر واكتب اقتراحك، وسيُنشر في روم الاقتراحات دون فتح تذكرة.',
+      desc: 'اضغط الزر واكتب اقتراحك، وسيُنشر في روم الاقتراحات.',
       buttons: [
         ['suggestion-open', 'إرسال اقتراح', '💡']
       ]
@@ -186,17 +215,17 @@ function panelPayload(type) {
 
 async function publishPanel(guild, type) {
   const chId = db.channels.panels?.[type];
-  const ch = chId && guild.channels.cache.get(chId);
+  const ch = chId
+    ? await guild.channels.fetch(chId).catch(() => null)
+    : null;
 
-  if (!ch) {
-    throw new Error('حدد روم اللوحة أولاً باستخدام /set-panel-channel.');
+  if (!ch || !ch.isTextBased() || !ch.send) {
+    throw new Error('الروم غير محدد أو غير متاح. استخدم /set-panel-channel.');
   }
 
   const p = panelPayload(type);
 
-  if (!p) {
-    throw new Error('نوع اللوحة غير معروف.');
-  }
+  if (!p) throw new Error('نوع اللوحة غير معروف.');
 
   let components = [];
 
@@ -204,7 +233,7 @@ async function publishPanel(guild, type) {
     const opts = Object.entries(db.rules)
       .slice(0, 25)
       .map(([k, v]) => ({
-        label: v.title.slice(0, 100),
+        label: String(v.title).slice(0, 100),
         value: k
       }));
 
@@ -236,13 +265,26 @@ async function publishPanel(guild, type) {
   return ch;
 }
 
-async function openPrivateTicket(i, type, details) {
-  const ch = i.guild.channels.cache.get(db.channels.review);
+async function publishAllPanels(guild) {
+  const results = [];
 
-  if (!ch) {
-    throw new Error('روم مراجعة الطلبات غير مضبوط. اطلب من الإدارة استخدام /set-review-channel.');
+  for (const [type, label] of PANEL_TYPES) {
+    try {
+      const ch = await publishPanel(guild, type);
+      results.push(`✅ **${label}:** تم النشر في ${ch}`);
+    } catch (error) {
+      results.push(`❌ **${label}:** ${error.message}`);
+    }
   }
 
+  return results;
+}
+
+// =============================
+// التكتات والطلبات
+// =============================
+
+async function openPrivateTicket(i, type, details) {
   const staff = db.roles.staff;
 
   const overwrites = [
@@ -309,9 +351,11 @@ async function openPrivateTicket(i, type, details) {
 }
 
 async function sendReview(i, title, description, buttons) {
-  const ch = i.guild.channels.cache.get(db.channels.review);
+  const ch = db.channels.review
+    ? await i.guild.channels.fetch(db.channels.review).catch(() => null)
+    : null;
 
-  if (!ch) {
+  if (!ch || !ch.isTextBased()) {
     throw new Error('حدد روم مراجعة الطلبات باستخدام /set-review-channel.');
   }
 
@@ -320,6 +364,10 @@ async function sendReview(i, title, description, buttons) {
     components: [row(...buttons)]
   });
 }
+
+// =============================
+// قرارات الإدارة
+// =============================
 
 async function decide(i, kind, uid, decision) {
   if (!isStaff(i.member)) {
@@ -393,7 +441,7 @@ async function decide(i, kind, uid, decision) {
 
     if (!ms) {
       return i.reply({
-        content: 'صيغة المدة غير مفهومة. استخدم مثل: 3 أيام أو 12 ساعة.',
+        content: 'صيغة المدة غير مفهومة.',
         ephemeral: true
       });
     }
@@ -459,14 +507,17 @@ async function restoreLeave(guild, uid, early) {
   return true;
 }
 
+// =============================
+// الفويس والتقارير
+// =============================
+
 async function voiceTotal(uid, week) {
   const v = db.voice[uid] || {};
   let total = v.weeks?.[week] || 0;
   const s = db.voiceSessions[uid];
 
-  if (s?.startedAt) {
-    const startWeek = s.week || week;
-    if (startWeek === week) total += Date.now() - s.startedAt;
+  if (s?.startedAt && s.week === week) {
+    total += Date.now() - s.startedAt;
   }
 
   return total;
@@ -555,7 +606,9 @@ async function weeklyClose(guild) {
   dbs.save();
 
   const { img, scores } = await makeTop(guild, prev);
-  const ch = guild.channels.cache.get(db.channels.reports);
+  const ch = db.channels.reports
+    ? await guild.channels.fetch(db.channels.reports).catch(() => null)
+    : null;
 
   if (ch) {
     await ch.send({
@@ -578,6 +631,10 @@ async function weeklyClose(guild) {
   dbs.save();
 }
 
+// =============================
+// التذكيرات والمهام المجدولة
+// =============================
+
 async function scheduled() {
   const g = client.guilds.cache.get(db.guildId || process.env.GUILD_ID);
   if (!g) return;
@@ -592,7 +649,9 @@ async function scheduled() {
     minute === 0 &&
     db.settings.lastReminder !== today
   ) {
-    const ch = g.channels.cache.get(db.channels.farm);
+    const ch = db.channels.farm
+      ? await g.channels.fetch(db.channels.farm).catch(() => null)
+      : null;
 
     if (ch) {
       await ch.send(
@@ -643,6 +702,10 @@ client.once('ready', () => {
   scheduled().catch(console.error);
 });
 
+// =============================
+// إثباتات الفارم
+// =============================
+
 client.on('messageCreate', async m => {
   if (m.author.bot || !m.guild) return;
 
@@ -669,6 +732,10 @@ client.on('messageCreate', async m => {
     }
   }
 });
+
+// =============================
+// تتبع الفويس
+// =============================
 
 client.on('voiceStateUpdate', (oldS, newS) => {
   const uid = newS.id;
@@ -704,6 +771,10 @@ client.on('voiceStateUpdate', (oldS, newS) => {
     dbs.save();
   }
 });
+
+// =============================
+// الترحيب
+// =============================
 
 client.on('guildMemberAdd', async member => {
   const ch =
@@ -760,12 +831,46 @@ client.on('guildMemberAdd', async member => {
   }).catch(() => {});
 });
 
+// =============================
+// أدوات الأوامر الإدارية
+// =============================
+
+async function getTargetMember(i) {
+  return i.guild.members.fetch(i.options.getUser('member').id).catch(() => null);
+}
+
+function canModerate(i, member) {
+  if (!member) return false;
+  if (member.id === i.user.id) return false;
+  if (member.id === i.guild.ownerId) return false;
+  if (member.roles.highest.position >= i.member.roles.highest.position &&
+      i.user.id !== i.guild.ownerId) return false;
+  return true;
+}
+
+async function moderationLog(i, title, description, color = COLORS.purple) {
+  const ch = db.channels.reports
+    ? await i.guild.channels.fetch(db.channels.reports).catch(() => null)
+    : null;
+
+  if (ch?.isTextBased()) {
+    await ch.send({
+      embeds: [embed(title, description, color)]
+    }).catch(() => {});
+  }
+}
+
+// =============================
+// استقبال التفاعلات
+// =============================
+
 client.on('interactionCreate', async i => {
   try {
     if (i.isChatInputCommand()) {
       const cmd = i.commandName;
 
       const staffOnly = [
+        'set-member-role',
         'set-staff-role',
         'set-farm-channel',
         'set-report-channel',
@@ -773,6 +878,7 @@ client.on('interactionCreate', async i => {
         'set-suggestion-channel',
         'set-panel-channel',
         'post-panel',
+        'post-all-panels',
         'farm-report',
         'farm-set-target',
         'set-reminder-time',
@@ -780,7 +886,16 @@ client.on('interactionCreate', async i => {
         'rules-add',
         'rules-delete',
         'rules-panel',
-        'lost-status'
+        'lost-status',
+        'ban',
+        'unban',
+        'kick',
+        'timeout',
+        'untimeout',
+        'clear',
+        'lock',
+        'unlock',
+        'slowmode'
       ];
 
       if (staffOnly.includes(cmd) && !isStaff(i.member)) {
@@ -790,19 +905,29 @@ client.on('interactionCreate', async i => {
         });
       }
 
+      // المساعدة
       if (cmd === 'lost-help') {
         return i.reply({
           content:
             '**أوامر The Lost:**\n' +
-            '`/set-panel-channel` تحديد روم لوحة، `/post-panel` نشرها، ' +
-            '`/set-farm-channel` روم الفارم، `/set-review-channel` روم المراجعة، ' +
-            '`/farm-report` تقرير الفارم، `/voice-top` ترتيب الفويس، ' +
-            '`/rules-add` و`/rules-delete` للقوانين.\n' +
-            'لا يوجد أمر ينشئ رومات تلقائيًا.',
+            '`/set-panel-channel` تحديد روم لوحة\n' +
+            '`/post-panel` نشر لوحة واحدة\n' +
+            '`/post-all-panels` نشر جميع اللوحات\n' +
+            '`/set-farm-channel` تحديد روم الفارم\n' +
+            '`/set-review-channel` تحديد روم المراجعة\n' +
+            '`/farm-report` تقرير الفارم\n' +
+            '`/voice-top` ترتيب الفويس\n' +
+            '`/rules-add` و`/rules-delete` للقوانين\n\n' +
+            '**أوامر الإدارة:**\n' +
+            '`/ban` حظر، `/unban` فك الحظر، `/kick` طرد\n' +
+            '`/timeout` مهلة، `/untimeout` إزالة المهلة\n' +
+            '`/clear` حذف رسائل، `/lock` قفل روم، `/unlock` فتح روم\n' +
+            '`/slowmode` تحديد التهدئة.',
           ephemeral: true
         });
       }
 
+      // إعداد الرتب
       if (cmd === 'set-member-role') {
         db.roles.members = i.options.getRole('role').id;
         dbs.save();
@@ -823,6 +948,7 @@ client.on('interactionCreate', async i => {
         });
       }
 
+      // إعداد الرومات
       if ([
         'set-farm-channel',
         'set-report-channel',
@@ -847,6 +973,7 @@ client.on('interactionCreate', async i => {
       }
 
       if (cmd === 'set-panel-channel') {
+        db.channels.panels ??= {};
         db.channels.panels[i.options.getString('type')] =
           i.options.getChannel('channel').id;
 
@@ -859,6 +986,7 @@ client.on('interactionCreate', async i => {
         });
       }
 
+      // نشر لوحة واحدة
       if (cmd === 'post-panel') {
         await i.deferReply({ ephemeral: true });
 
@@ -870,6 +998,23 @@ client.on('interactionCreate', async i => {
         return i.editReply(`تم نشر اللوحة في ${ch}.`);
       }
 
+      // نشر جميع اللوحات
+      if (cmd === 'post-all-panels') {
+        await i.deferReply({ ephemeral: true });
+
+        const results = await publishAllPanels(i.guild);
+        const success = results.filter(x => x.startsWith('✅')).length;
+        const failed = results.length - success;
+
+        return i.editReply({
+          content:
+            `📋 **تقرير نشر لوحات ${BRAND}**\n\n` +
+            results.join('\n') +
+            `\n\n**النتيجة:** ${success} ناجحة — ${failed} لم تنشر.`
+        });
+      }
+
+      // إعدادات الفارم
       if (cmd === 'farm-set-target') {
         db.settings.farmTarget = i.options.getInteger('amount');
         dbs.save();
@@ -890,6 +1035,7 @@ client.on('interactionCreate', async i => {
         });
       }
 
+      // تقرير الفارم
       if (cmd === 'farm-report') {
         const wk = weekStart();
         const lines = [];
@@ -940,6 +1086,7 @@ client.on('interactionCreate', async i => {
         });
       }
 
+      // إدارة القوانين
       if (cmd === 'rules-add') {
         const title = i.options.getString('title');
         const content = i.options.getString('content');
@@ -973,14 +1120,13 @@ client.on('interactionCreate', async i => {
       }
 
       if (cmd === 'rules-panel') {
+        await i.deferReply({ ephemeral: true });
         const ch = await publishPanel(i.guild, 'rules');
 
-        return i.reply({
-          content: `تم نشر لوحة القوانين في ${ch}.`,
-          ephemeral: true
-        });
+        return i.editReply(`تم نشر لوحة القوانين في ${ch}.`);
       }
 
+      // حالة الإعدادات
       if (cmd === 'lost-status') {
         return i.reply({
           content:
@@ -993,7 +1139,277 @@ client.on('interactionCreate', async i => {
           ephemeral: true
         });
       }
+
+      // =============================
+      // أوامر الإدارة
+      // =============================
+
+      if (cmd === 'ban') {
+        const user = i.options.getUser('member');
+        const reason = i.options.getString('reason') || 'لم يتم تحديد سبب';
+
+        const member = await i.guild.members.fetch(user.id).catch(() => null);
+
+        if (member && !canModerate(i, member)) {
+          return i.reply({
+            content: 'لا يمكنك حظر هذا العضو بسبب ترتيب الرتب.',
+            ephemeral: true
+          });
+        }
+
+        await i.guild.members.ban(user.id, {
+          reason: `${reason} | بواسطة ${i.user.tag}`
+        });
+
+        await moderationLog(
+          i,
+          '🔨 حظر عضو',
+          `العضو: <@${user.id}>\nالإداري: ${i.user}\nالسبب: ${reason}`,
+          COLORS.red
+        );
+
+        return i.reply({
+          content: `تم حظر ${user.tag} بنجاح.`,
+          ephemeral: true
+        });
+      }
+
+      if (cmd === 'unban') {
+        const userId = i.options.getString('userid').trim();
+        const reason = i.options.getString('reason') || 'لم يتم تحديد سبب';
+
+        if (!/^\d{17,20}$/.test(userId)) {
+          return i.reply({
+            content: 'أدخل Discord User ID صحيحًا.',
+            ephemeral: true
+          });
+        }
+
+        await i.guild.members.unban(
+          userId,
+          `${reason} | بواسطة ${i.user.tag}`
+        );
+
+        await moderationLog(
+          i,
+          '🔓 فك حظر عضو',
+          `معرف العضو: ${userId}\nالإداري: ${i.user}\nالسبب: ${reason}`
+        );
+
+        return i.reply({
+          content: `تم فك الحظر عن العضو ${userId}.`,
+          ephemeral: true
+        });
+      }
+
+      if (cmd === 'kick') {
+        const member = await getTargetMember(i);
+        const reason = i.options.getString('reason') || 'لم يتم تحديد سبب';
+
+        if (!member) {
+          return i.reply({
+            content: 'العضو غير موجود في السيرفر.',
+            ephemeral: true
+          });
+        }
+
+        if (!canModerate(i, member)) {
+          return i.reply({
+            content: 'لا يمكنك طرد هذا العضو بسبب ترتيب الرتب.',
+            ephemeral: true
+          });
+        }
+
+        await member.kick(`${reason} | بواسطة ${i.user.tag}`);
+
+        await moderationLog(
+          i,
+          '👢 طرد عضو',
+          `العضو: <@${member.id}>\nالإداري: ${i.user}\nالسبب: ${reason}`,
+          COLORS.red
+        );
+
+        return i.reply({
+          content: `تم طرد ${member.user.tag}.`,
+          ephemeral: true
+        });
+      }
+
+      if (cmd === 'timeout') {
+        const member = await getTargetMember(i);
+        const duration = i.options.getString('duration');
+        const reason = i.options.getString('reason') || 'لم يتم تحديد سبب';
+        const ms = parseDuration(duration);
+
+        if (!member) {
+          return i.reply({
+            content: 'العضو غير موجود في السيرفر.',
+            ephemeral: true
+          });
+        }
+
+        if (!ms || ms < 60000 || ms > 28 * 86400000) {
+          return i.reply({
+            content: 'المدة غير صحيحة. الحد الأدنى دقيقة والحد الأعلى 28 يومًا. مثال: 30 دقيقة أو 2 ساعة.',
+            ephemeral: true
+          });
+        }
+
+        if (!canModerate(i, member)) {
+          return i.reply({
+            content: 'لا يمكنك إعطاء هذا العضو مهلة بسبب ترتيب الرتب.',
+            ephemeral: true
+          });
+        }
+
+        await member.timeout(ms, `${reason} | بواسطة ${i.user.tag}`);
+
+        await moderationLog(
+          i,
+          '⏳ إعطاء مهلة',
+          `العضو: <@${member.id}>\nالمدة: ${duration}\nالإداري: ${i.user}\nالسبب: ${reason}`,
+          COLORS.red
+        );
+
+        return i.reply({
+          content: `تم إعطاء ${member.user.tag} مهلة لمدة ${duration}.`,
+          ephemeral: true
+        });
+      }
+
+      if (cmd === 'untimeout') {
+        const member = await getTargetMember(i);
+
+        if (!member) {
+          return i.reply({
+            content: 'العضو غير موجود في السيرفر.',
+            ephemeral: true
+          });
+        }
+
+        if (!canModerate(i, member)) {
+          return i.reply({
+            content: 'لا يمكنك إزالة مهلة هذا العضو بسبب ترتيب الرتب.',
+            ephemeral: true
+          });
+        }
+
+        await member.timeout(null, `إزالة المهلة بواسطة ${i.user.tag}`);
+
+        await moderationLog(
+          i,
+          '✅ إزالة مهلة',
+          `العضو: <@${member.id}>\nالإداري: ${i.user}`
+        );
+
+        return i.reply({
+          content: `تمت إزالة المهلة عن ${member.user.tag}.`,
+          ephemeral: true
+        });
+      }
+
+      if (cmd === 'clear') {
+        const amount = i.options.getInteger('amount');
+
+        if (!i.channel || !i.channel.isTextBased() || !i.channel.bulkDelete) {
+          return i.reply({
+            content: 'لا يمكن حذف الرسائل في هذا الروم.',
+            ephemeral: true
+          });
+        }
+
+        const deleted = await i.channel.bulkDelete(amount, true);
+
+        await i.reply({
+          content: `تم حذف ${deleted.size} رسالة. قد لا تُحذف الرسائل الأقدم من 14 يومًا.`,
+          ephemeral: true
+        });
+
+        await moderationLog(
+          i,
+          '🧹 حذف رسائل',
+          `الروم: <#${i.channelId}>\nالعدد: ${deleted.size}\nالإداري: ${i.user}`
+        );
+
+        return;
+      }
+
+      if (cmd === 'lock' || cmd === 'unlock') {
+        const channel = i.options.getChannel('channel') || i.channel;
+        const locked = cmd === 'lock';
+
+        if (!channel.permissionOverwrites) {
+          return i.reply({
+            content: 'هذا الروم لا يدعم تعديل الصلاحيات.',
+            ephemeral: true
+          });
+        }
+
+        await channel.permissionOverwrites.edit(
+          i.guild.roles.everyone,
+          {
+            SendMessages: locked ? false : null
+          },
+          { reason: `${locked ? 'قفل' : 'فتح'} الروم بواسطة ${i.user.tag}` }
+        );
+
+        await channel.send({
+          embeds: [
+            embed(
+              locked ? '🔒 تم قفل الروم' : '🔓 تم فتح الروم',
+              `بواسطة ${i.user}`
+            )
+          ]
+        }).catch(() => {});
+
+        await moderationLog(
+          i,
+          locked ? '🔒 قفل روم' : '🔓 فتح روم',
+          `الروم: ${channel}\nالإداري: ${i.user}`
+        );
+
+        return i.reply({
+          content: locked
+            ? `تم قفل ${channel}.`
+            : `تم فتح ${channel}.`,
+          ephemeral: true
+        });
+      }
+
+      if (cmd === 'slowmode') {
+        const seconds = i.options.getInteger('seconds');
+        const channel = i.options.getChannel('channel') || i.channel;
+
+        if (!channel.setRateLimitPerUser) {
+          return i.reply({
+            content: 'هذا الروم لا يدعم التهدئة.',
+            ephemeral: true
+          });
+        }
+
+        await channel.setRateLimitPerUser(
+          seconds,
+          `تغيير التهدئة بواسطة ${i.user.tag}`
+        );
+
+        await moderationLog(
+          i,
+          '🐢 تغيير التهدئة',
+          `الروم: ${channel}\nالمدة: ${seconds} ثانية\nالإداري: ${i.user}`
+        );
+
+        return i.reply({
+          content: seconds === 0
+            ? `تم إلغاء التهدئة في ${channel}.`
+            : `تم ضبط التهدئة في ${channel} إلى ${seconds} ثانية.`,
+          ephemeral: true
+        });
+      }
     }
+
+    // =============================
+    // الأزرار
+    // =============================
 
     if (i.isButton()) {
       const id = i.customId;
@@ -1099,6 +1515,10 @@ client.on('interactionCreate', async i => {
       }
     }
 
+    // =============================
+    // قائمة القوانين
+    // =============================
+
     if (i.isStringSelectMenu() && i.customId === 'rules-select') {
       const r = db.rules[i.values[0]];
 
@@ -1110,11 +1530,17 @@ client.on('interactionCreate', async i => {
       });
     }
 
+    // =============================
+    // النماذج
+    // =============================
+
     if (i.isModalSubmit()) {
       if (i.customId === 'suggestion-submit') {
-        const ch = i.guild.channels.cache.get(db.channels.suggestions);
+        const ch = db.channels.suggestions
+          ? await i.guild.channels.fetch(db.channels.suggestions).catch(() => null)
+          : null;
 
-        if (!ch) {
+        if (!ch || !ch.isTextBased()) {
           return i.reply({
             content: 'روم الاقتراحات غير مضبوط. اطلب من الإدارة تحديده.',
             ephemeral: true
@@ -1302,4 +1728,5 @@ if (!process.env.DISCORD_TOKEN) {
   process.exit(1);
 }
 
+dbs.save();
 client.login(process.env.DISCORD_TOKEN);
