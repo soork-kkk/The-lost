@@ -1,21 +1,17 @@
-
 require('dotenv').config();
 
 const {
   REST,
   Routes,
   SlashCommandBuilder,
-  PermissionFlagsBits,
   ChannelType
 } = require('discord.js');
 
 const commands = [
-  // المساعدة
   new SlashCommandBuilder()
     .setName('lost-help')
     .setDescription('عرض أوامر The Lost'),
 
-  // إعدادات الرتب
   new SlashCommandBuilder()
     .setName('set-member-role')
     .setDescription('تحديد رتبة الأعضاء')
@@ -30,7 +26,6 @@ const commands = [
       o.setName('role').setDescription('رتبة الإدارة').setRequired(true)
     ),
 
-  // إعدادات الرومات
   new SlashCommandBuilder()
     .setName('set-farm-channel')
     .setDescription('تحديد روم الفارم')
@@ -63,7 +58,6 @@ const commands = [
         .addChannelTypes(ChannelType.GuildText).setRequired(true)
     ),
 
-  // إعداد اللوحات
   new SlashCommandBuilder()
     .setName('set-panel-channel')
     .setDescription('تحديد روم لوحة')
@@ -102,7 +96,6 @@ const commands = [
     .setName('post-all-panels')
     .setDescription('نشر جميع اللوحات في روماتها المحددة'),
 
-  // الفارم والتقارير
   new SlashCommandBuilder()
     .setName('farm-report')
     .setDescription('عرض تقرير الفارم الأسبوعي'),
@@ -123,12 +116,10 @@ const commands = [
         .setMinValue(0).setMaxValue(23).setRequired(true)
     ),
 
-  // الفويس
   new SlashCommandBuilder()
     .setName('voice-top')
     .setDescription('عرض ترتيب الفويس الأسبوعي'),
 
-  // القوانين
   new SlashCommandBuilder()
     .setName('rules-add')
     .setDescription('إضافة قسم قوانين')
@@ -153,10 +144,6 @@ const commands = [
   new SlashCommandBuilder()
     .setName('lost-status')
     .setDescription('عرض حالة إعدادات البوت'),
-
-  // =========================
-  // أوامر الإدارة
-  // =========================
 
   new SlashCommandBuilder()
     .setName('ban')
@@ -242,28 +229,24 @@ const commands = [
     .addChannelOption(o =>
       o.setName('channel').setDescription('الروم (اختياري)')
         .addChannelTypes(ChannelType.GuildText).setRequired(false)
-  )
-new SlashCommandBuilder()
-  .setName('set-ai-channel')
-  .setDescription('تحديد روم الذكاء الاصطناعي')
-  .addChannelOption(o =>
-    o.setName('channel')
-      .setDescription('روم الذكاء الاصطناعي')
-      .addChannelTypes(ChannelType.GuildText)
-      .setRequired(true)
-  ),
+    ),
 
-new SlashCommandBuilder()
-  .setName('set-leader-role')
-  .setDescription('تحديد رتبة القادة')
-  .addRoleOption(o =>
-    o.setName('role')
-      .setDescription('رتبة القادة')
-      .setRequired(true)
-  ),
+  new SlashCommandBuilder()
+    .setName('set-ai-channel')
+    .setDescription('تحديد روم الذكاء الاصطناعي')
+    .addChannelOption(o =>
+      o.setName('channel').setDescription('روم الذكاء الاصطناعي')
+        .addChannelTypes(ChannelType.GuildText).setRequired(true)
+    ),
+
+  new SlashCommandBuilder()
+    .setName('set-leader-role')
+    .setDescription('تحديد رتبة القادة')
+    .addRoleOption(o =>
+      o.setName('role').setDescription('رتبة القادة').setRequired(true)
+    )
 ].map(command => command.toJSON());
 
-// تسجيل الأوامر في السيرفر
 async function deploy() {
   const token = process.env.DISCORD_TOKEN;
   const clientId = process.env.CLIENT_ID;
