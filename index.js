@@ -1,4 +1,3 @@
-
 require('dotenv').config();
 
 const {
@@ -11,13 +10,15 @@ const {
 const sharp = require('sharp');
 const dbs = require('./store');
 const db = dbs.get();
+
+db.channels ??= {};
+db.channels.panels ??= {};
+db.roles ??= {};
 db.ai ??= { conversations: {}, escalations: {} };
 db.ai.conversations ??= {};
 db.ai.escalations ??= {};
-db.channels.ai ??= null;
-db.roles.leader ??= null;
 
-const OPENAI_MODEL = process.env.OPENAI_MODEL || 'gpt-6.2-sol';
+const OPENAI_MODEL = process.env.OPENAI_MODEL || 'gpt-6.1-sol';
 
 async function askLostAI(userId, question) {
   if (!process.env.OPENAI_API_KEY) {
@@ -25,6 +26,10 @@ async function askLostAI(userId, question) {
   }
 
   const history = db.ai.conversations[userId] || [];
+  const rulesText = Object.values(db.rules || {})
+    .map(r => `${r.title}: ${r.content}`)
+    .join('\n\n')
+    .slice(0, 7000);
 
   const input = [
     ...history.slice(-12),
@@ -40,7 +45,16 @@ async function askLostAI(userId, question) {
     body: JSON.stringify({
       model: OPENAI_MODEL,
       instructions:
-        'أنت مساعد سيرفر The Lost في ديسكورد. تحدث بالعربية السعودية الواضحة أو بلغة العضو. أجب باختصار ووضوح. ساعد في الأسئلة العامة. لا تخترع قوانين أو صلاحيات أو معلومات خاصة بالسيرفر. إذا لم تعرف معلومة خاصة بالسيرفر، قل إن القائد يستطيع تأكيدها. لا تطلب كلمات مرور أو مفاتيح API أو بيانات حساسة.',
+        `أنت مساعد سيرفر The Lost في ديسكورد.
+تحدث بالعربية السعودية الواضحة أو بلغة العضو.
+أجب باختصار ووضوح.
+ساعد في الأسئلة العامة.
+لا تخترع قوانين أو صلاحيات أو معلومات خاصة بالسيرفر.
+إذا لم تعرف معلومة خاصة بالسيرفر، وجّه العضو للقائد.
+لا تطلب كلمات مرور أو مفاتيح API أو بيانات حساسة.
+
+قوانين السيرفر:
+${rulesText || 'لم تتم إضافة قوانين بعد.'}`,
       input
     })
   });
@@ -68,76 +82,6 @@ async function askLostAI(userId, question) {
 
   dbs.save();
   return answer;
-}
-
-async function sendLeaderCase(guild, user, details) {
-  const roleId = db.roles.leader;
-
-  if (!roleId) throw new Error('الإدارة لم تحدد رتبة القادة بعد.');
-
-  const role = await guild.roles.fetch(roleId).catch(() => null);
-  if (!role) throw new Error('رتبة القادة غير موجودة.');
-
-  const members = await guild.members.fetch();
-  const leaders = members.filter(m =>
-    m.roles.cache.has(role.id) && !m.user.bot
-  );
-
-  if (!leaders.size) throw new Error('لا يوجد أعضاء يحملون رتبة القادة.');
-
-  const id = Date.now().toString(36);
-
-  const history = db.ai.conversations[user.id] || [];
-  const context = history.slice(-8).map(x =>
-    `${x.role === 'user' ? 'العضو' : 'المساعد'}: ${x.content}`
-  ).join('\n').slice(0, 3500);
-
-  const item = {
-    id,
-    guildId: guild.id,
-    userId: user.id,
-    details,
-    context,
-    status: 'pending',
-    createdAt: Date.now(),
-    leaderMessages: {}
-  };
-
-  db.ai.escalations[id] = item;
-  dbs.save();
-
-  let delivered = 0;
-
-  for (const leader of leaders.values()) {
-    try {
-      const dm = await leader.send({
-        embeds: [
-          embed(
-            `طلب تواصل مع القائد #${id}`,
-            `**العضو:** ${user.tag} (<@${user.id}>)\n` +
-            `**الموضوع:**\n${details}\n\n` +
-            `**ملخص المحادثة:**\n${context || 'لا يوجد سجل سابق.'}\n\n` +
-            `للرد على العضو: اضغط Reply على هذه الرسالة واكتب ردك هنا.`
-          )
-        ]
-      });
-
-      item.leaderMessages[leader.id] = dm.id;
-      delivered++;
-    } catch (e) {
-      console.log(`تعذر إرسال الطلب إلى ${leader.user.tag}: ${e.message}`);
-    }
-  }
-
-  dbs.save();
-
-  if (!delivered) {
-    item.status = 'delivery-failed';
-    dbs.save();
-    throw new Error('تعذر إرسال الخاص للقادة. تأكد من إعدادات الرسائل الخاصة لديهم.');
-  }
-
-  return { id, delivered };
 }
 const BRAND = 'The Lost';
 const TZ = 'Asia/Riyadh';
@@ -995,27 +939,8 @@ client.on('interactionCreate', async i => {
   try {
     if (i.isChatInputCommand()) {
       const cmd = i.commandName;
-      if (cmd === 'set-ai-channel') {
-  db.channels.ai = i.options.getChannel('channel').id;
-  db.guildId = i.guildId;
-  dbs.save();
 
-  return i.reply({
-    content: `تم تحديد روم الذكاء الاصطناعي: <#${db.channels.ai}>`,
-    ephemeral: true
-  });
-}
-
-if (cmd === 'set-leader-role') {
-  db.roles.leader = i.options.getRole('role').id;
-  db.guildId = i.guildId;
-  dbs.save();
-
-  return i.reply({
-    content: `تم تحديد رتبة القادة: <@&${db.roles.leader}>`,
-    ephemeral: true
-  });
-}
+  return i.reply
       const staffOnly = [
         'set-member-role',
         'set-staff-role',
@@ -1042,9 +967,9 @@ if (cmd === 'set-leader-role') {
         'clear',
         'lock',
         'unlock',
-        'slowmode'
+        'slowmode',
         'set-ai-channel',
-        'set-leader-role',
+        'set-leader-role'
       ];
 
       if (staffOnly.includes(cmd) && !isStaff(i.member)) {
@@ -1053,7 +978,27 @@ if (cmd === 'set-leader-role') {
           ephemeral: true
         });
       }
+if (cmd === 'set-ai-channel') {
+  db.channels.ai = i.options.getChannel('channel').id;
+  db.guildId = i.guildId;
+  dbs.save();
 
+  return i.reply({
+    content: `تم تحديد روم الذكاء الاصطناعي: <#${db.channels.ai}>`,
+    ephemeral: true
+  });
+}
+
+if (cmd === 'set-leader-role') {
+  db.roles.leader = i.options.getRole('role').id;
+  db.guildId = i.guildId;
+  dbs.save();
+
+  return i.reply({
+    content: `تم تحديد رتبة القادة: <@&${db.roles.leader}>`,
+    ephemeral: true
+  });
+}
       // المساعدة
       if (cmd === 'lost-help') {
         return i.reply({
