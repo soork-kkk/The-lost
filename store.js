@@ -35,7 +35,9 @@ function merge(a, b) {
   for (const [k, v] of Object.entries(b || {})) {
     if (v && typeof v === 'object' && !Array.isArray(v)) {
       a[k] = merge(
-        a[k] && typeof a[k] === 'object' && !Array.isArray(a[k]) ? a[k] : {},
+        a[k] && typeof a[k] === 'object' && !Array.isArray(a[k])
+          ? a[k]
+          : {},
         v
       );
     } else {
