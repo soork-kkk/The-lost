@@ -154,7 +154,88 @@ const btn = (id, label, style = ButtonStyle.Primary, emoji) => {
 
 const row = (...buttons) =>
   new ActionRowBuilder().addComponents(...buttons);
+// =============================
+// التواصل مع قادة The Lost
+// =============================
 
+async function sendLeaderCase(guild, user, details) {
+  if (!db.roles.leader) {
+    throw new Error('لم يتم تحديد رتبة القادة. استخدم /set-leader-role أولاً.');
+  }
+
+  const role = await guild.roles.fetch(db.roles.leader).catch(() => null);
+
+  if (!role) {
+    throw new Error('رتبة القادة غير موجودة.');
+  }
+
+  await guild.members.fetch();
+
+  const leaders = role.members.filter(member => !member.user.bot);
+
+  if (!leaders.size) {
+    throw new Error('لا يوجد أعضاء يحملون رتبة القادة.');
+  }
+
+  const id = String(Date.now());
+
+  const history = (db.ai.conversations[user.id] || [])
+    .slice(-8)
+    .map(message => {
+      const speaker = message.role === 'user' ? 'العضو' : 'الذكاء الاصطناعي';
+      return `**${speaker}:** ${message.content}`;
+    })
+    .join('\n\n')
+    .slice(0, 2500);
+
+  const item = {
+    id,
+    guildId: guild.id,
+    userId: user.id,
+    details,
+    context: history,
+    status: 'pending',
+    createdAt: Date.now(),
+    leaderMessages: {}
+  };
+
+  db.ai.escalations[id] = item;
+
+  let delivered = 0;
+
+  for (const leader of leaders.values()) {
+    try {
+      const sent = await leader.send({
+        embeds: [
+          embed(
+            `👑 طلب تواصل مع القائد #${id}`,
+            `**العضو:** ${user.tag}\n` +
+            `**معرف العضو:** ${user.id}\n\n` +
+            `**تفاصيل الطلب:**\n${details}\n\n` +
+            `**سياق المحادثة:**\n${history || 'لا توجد محادثة سابقة.'}\n\n` +
+            `**طريقة الرد:** اضغط Reply على هذه الرسالة واكتب ردك، وسيصله للعضو مباشرة.`,
+            COLORS.purple
+          )
+        ]
+      });
+
+      item.leaderMessages[leader.id] = sent.id;
+      delivered++;
+
+      dbs.save();
+    } catch (error) {
+      console.error(`تعذر إرسال الطلب للقائد ${leader.user.tag}:`, error);
+    }
+  }
+
+  if (!delivered) {
+    delete db.ai.escalations[id];
+    dbs.save();
+    throw new Error('تعذر إرسال الطلب لأي قائد. تأكد أن الرسائل الخاصة للقادة مفتوحة.');
+  }
+
+  return { id, delivered };
+}
 const isStaff = m =>
   !!m && (
     m.permissions?.has(PermissionFlagsBits.Administrator) ||
@@ -940,7 +1021,6 @@ client.on('interactionCreate', async i => {
     if (i.isChatInputCommand()) {
       const cmd = i.commandName;
 
-  return i.reply
       const staffOnly = [
         'set-member-role',
         'set-staff-role',
@@ -1835,6 +1915,106 @@ if (id === 'ai-contact') {
     } else if (i.deferred) {
       await i.editReply(`تعذر تنفيذ الطلب: ${e.message}`).catch(() => {});
     }
+  }
+});
+// =============================
+// AI MESSAGE CREATE - THE LOST
+// =============================
+
+client.on('messageCreate', async m => {
+  if (m.author.bot) return;
+
+  // استقبال رد القائد في الخاص
+  if (!m.guild && m.reference?.messageId) {
+    const item = Object.values(db.ai.escalations || {}).find(c =>
+      c.status === 'pending' &&
+      c.leaderMessages?.[m.author.id] === m.reference.messageId
+    );
+
+    if (!item) return;
+
+    try {
+      const guild = await client.guilds.fetch(item.guildId);
+      const leader = await guild.members.fetch(m.author.id).catch(() => null);
+
+      if (!leader || !db.roles.leader ||
+          !leader.roles.cache.has(db.roles.leader)) {
+        return m.reply('هذا الطلب مخصص للقادة المحددين فقط.');
+      }
+
+      const member = await client.users.fetch(item.userId);
+
+      await member.send({
+        embeds: [
+          embed(
+            '👑 رد القائد من The Lost',
+            `**رد القائد:**\n${m.content || 'تم استلام رد بدون نص.'}\n\nرقم الطلب: #${item.id}`,
+            COLORS.green
+          )
+        ]
+      });
+
+      item.status = 'replied';
+      item.repliedAt = Date.now();
+      item.repliedBy = m.author.id;
+
+      dbs.save();
+
+      return m.reply('✅ تم إيصال ردك للعضو وإغلاق الطلب.');
+    } catch (e) {
+      console.error('Leader reply error:', e);
+      return m.reply(
+        'تعذر إيصال الرد. قد تكون الرسائل الخاصة للعضو مغلقة.'
+      );
+    }
+  }
+
+  if (!m.guild) return;
+
+  // الرد على أسئلة الأعضاء في روم الذكاء الاصطناعي
+  if (db.channels.ai && m.channel.id === db.channels.ai) {
+    const question = m.content.trim();
+    if (!question) return;
+
+    await m.channel.sendTyping().catch(() => {});
+
+    try {
+      const answer = await askLostAI(m.author.id, question);
+      const chunks = answer.match(/[\s\S]{1,1800}/g) || [answer];
+
+      for (let n = 0; n < chunks.length; n++) {
+        await m.channel.send({
+          content: n === 0
+            ? `<@${m.author.id}> ${chunks[n]}`
+            : chunks[n],
+          allowedMentions: { users: [m.author.id] },
+          components: n === chunks.length - 1
+            ? [
+                row(
+                  btn(
+                    'ai-contact',
+                    'أبي أكلم القائد',
+                    ButtonStyle.Success,
+                    '👑'
+                  )
+                )
+              ]
+            : []
+        });
+      }
+    } catch (error) {
+      console.error('AI error:', error);
+      await m.reply(
+        'تعذر الرد حاليًا. تأكد من إعداد مفتاح OpenAI وحاول لاحقًا.'
+      );
+    }
+
+    return;
+  }
+
+  // نظام إثبات الفارم الأصلي
+  if (m.channel.id === db.channels.farm) {
+    // ضع هنا كود الفارم القديم الموجود عندك داخل messageCreate
   }
 });
 
