@@ -242,7 +242,25 @@ const commands = [
     .addChannelOption(o =>
       o.setName('channel').setDescription('الروم (اختياري)')
         .addChannelTypes(ChannelType.GuildText).setRequired(false)
-    )
+  )
+new SlashCommandBuilder()
+  .setName('set-ai-channel')
+  .setDescription('تحديد روم الذكاء الاصطناعي')
+  .addChannelOption(o =>
+    o.setName('channel')
+      .setDescription('روم الذكاء الاصطناعي')
+      .addChannelTypes(ChannelType.GuildText)
+      .setRequired(true)
+  ),
+
+new SlashCommandBuilder()
+  .setName('set-leader-role')
+  .setDescription('تحديد رتبة القادة')
+  .addRoleOption(o =>
+    o.setName('role')
+      .setDescription('رتبة القادة')
+      .setRequired(true)
+  ),
 ].map(command => command.toJSON());
 
 // تسجيل الأوامر في السيرفر
